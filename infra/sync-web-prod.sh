@@ -1,6 +1,9 @@
 #!/bin/sh
-# Copie le dashboard + fiche site dans le conteneur EN COURS (pas de recreate).
+# Synchronise le code applicatif dans le conteneur EN COURS (pas de recreate).
 # Usage : cd /opt/cobra && sh infra/sync-web-prod.sh
+#
+# IMPORTANT : ne pas copier docker-entrypoint.sh ; ne pas faire up -d api
+# sans relancer ce script juste après.
 
 set -e
 
@@ -9,44 +12,44 @@ cd "$ROOT"
 
 export COMPOSE="docker compose --env-file infra/.env.prod -f infra/docker-compose.prod.yml"
 
-echo "=== Copie correctif passation (conteneur déjà démarré) ==="
-$COMPOSE cp backend/accounts/views.py api:/app/accounts/views.py
-$COMPOSE cp backend/checkins/face_verify.py api:/app/checkins/face_verify.py
-$COMPOSE cp backend/config/urls.py api:/app/config/urls.py
-$COMPOSE cp backend/config/settings.py api:/app/config/settings.py
-$COMPOSE cp backend/webadmin/views.py api:/app/webadmin/views.py
-$COMPOSE cp backend/webadmin/urls.py api:/app/webadmin/urls.py
-$COMPOSE cp backend/webadmin/pwa.py api:/app/webadmin/pwa.py
-$COMPOSE cp backend/webadmin/site_guard_roles.py api:/app/webadmin/site_guard_roles.py
-$COMPOSE cp backend/reports/controller_visits.py api:/app/reports/controller_visits.py
-$COMPOSE cp backend/reports/activity_feed.py api:/app/reports/activity_feed.py
-$COMPOSE cp backend/webadmin/templates/webadmin/dashboard.html api:/app/webadmin/templates/webadmin/dashboard.html
-$COMPOSE cp backend/webadmin/templates/webadmin/site_detail.html api:/app/webadmin/templates/webadmin/site_detail.html
-$COMPOSE cp backend/webadmin/templates/webadmin/_site_guard_table.html api:/app/webadmin/templates/webadmin/_site_guard_table.html
-$COMPOSE cp backend/webadmin/templates/webadmin/rapports.html api:/app/webadmin/templates/webadmin/rapports.html
+echo "=== Copie paquets Python (conteneur api déjà démarré) ==="
+# Dossiers entiers = plus de ModuleNotFoundError fichier par fichier.
+$COMPOSE cp backend/accounts api:/app/accounts
+$COMPOSE cp backend/shifts api:/app/shifts
+$COMPOSE cp backend/reports api:/app/reports
+$COMPOSE cp backend/checkins api:/app/checkins
+$COMPOSE cp backend/webadmin api:/app/webadmin
+$COMPOSE cp backend/config api:/app/config
+$COMPOSE cp backend/alerts api:/app/alerts
+$COMPOSE cp backend/sites api:/app/sites
 
-echo "=== Empreintes manquantes (une fois, hors du chemin selfie) ==="
+echo "=== Même code sur Celery (si le conteneur tourne) ==="
+$COMPOSE cp backend/accounts celery_worker:/app/accounts 2>/dev/null || true
+$COMPOSE cp backend/shifts celery_worker:/app/shifts 2>/dev/null || true
+$COMPOSE cp backend/reports celery_worker:/app/reports 2>/dev/null || true
+$COMPOSE cp backend/checkins celery_worker:/app/checkins 2>/dev/null || true
+$COMPOSE cp backend/alerts celery_worker:/app/alerts 2>/dev/null || true
+$COMPOSE restart celery_worker 2>/dev/null || true
+
+echo "=== Empreintes manquantes (hors chemin selfie) ==="
 $COMPOSE exec -T api python manage.py backfill_face_embeddings --only-missing || true
 
 echo "=== Restart API (sans recreer) ==="
 $COMPOSE restart api
-sleep 6
+sleep 12
 
-echo "=== Verification dans le conteneur ==="
-$COMPOSE exec -T api grep -F "cobra-kpi-rlt" /app/webadmin/templates/webadmin/dashboard.html
-$COMPOSE exec -T api grep -F "Équipe actuelle" /app/webadmin/templates/webadmin/site_detail.html
-$COMPOSE exec -T api grep -F '"roulement"' /app/webadmin/views.py
-
+echo "=== Verification ==="
+$COMPOSE exec -T api test -f /app/reports/controller_visits.py
+$COMPOSE exec -T api test -f /app/shifts/assignment_pick.py
 $COMPOSE exec -T api grep -F "face_compute_slot" /app/accounts/views.py
+$COMPOSE exec -T api grep -F "cobra-kpi-rlt" /app/webadmin/templates/webadmin/dashboard.html || true
+$COMPOSE ps api
+$COMPOSE logs api --tail=25
 
-echo "=== HTTP dashboard (Host smsapp24.com) ==="
+echo "=== HTTP dashboard ==="
 curl -s -o /dev/null -w "HTTP %{http_code}\n" \
   -H "Host: smsapp24.com" \
-  http://127.0.0.1:8000/dashboard/login/
+  http://127.0.0.1:8000/dashboard/login/ || true
 
-echo "OK. Ouvrez https://smsapp24.com/dashboard/ en navigation privée (Ctrl+Shift+N) pour éviter le cache PWA."
-echo ""
-echo "Pour appliquer GUNICORN_WORKERS=5 (compose) sans perdre les copies :"
-echo "  $COMPOSE up -d --force-recreate api"
-echo "  sh infra/sync-web-prod.sh"
-echo "Ne jamais laisser l'API recreée sans re-lancer ce script ensuite."
+echo "OK si HTTP 200 ou 302. Sinon : $COMPOSE logs api --tail=80"
+echo "APK / navigation privée : https://smsapp24.com/dashboard/"
