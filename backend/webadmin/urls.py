@@ -92,6 +92,11 @@ urlpatterns = [
         name="webadmin-attendance-edit",
     ),
     path("rapports/export/csv/", views.export_reports_csv_view, name="webadmin-rapports-export-csv"),
+    path(
+        "rapports/passages-controleurs/export/csv/",
+        views.export_controller_visits_csv_view,
+        name="webadmin-controller-visits-export-csv",
+    ),
     path("pointages/", views.pointages_view, name="webadmin-pointages"),
     path("pointages/export/csv/", views.export_pointages_csv_view, name="webadmin-pointages-export-csv"),
     path("services-ouverts/", views.open_shifts_view, name="webadmin-open-shifts"),

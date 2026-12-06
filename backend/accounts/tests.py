@@ -149,6 +149,36 @@ class VigileFaceIdentifyAPITests(TestCase):
         self.assertEqual(resp.data.get("guard_username"), "VIR-222")
         self.assertEqual(resp.data.get("assignment_id"), self.assignment.id)
 
+    @patch("shifts.services.ensure_assignments_for_dates")
+    @patch("accounts.views.encode_selfie_upload", return_value=(object(), ""))
+    @patch("accounts.views.verify_selfie_against_profile", return_value=(True, 0.93, ""))
+    def test_face_identify_does_not_rebuild_planning(self, _mock, _enc, ensure):
+        selfie = SimpleUploadedFile("s.png", _PNG_1PX, content_type="image/png")
+        resp = self.client.post(
+            "/api/v1/auth/face-identify",
+            {"selfie": selfie, "site_id": self.site.id},
+            format="multipart",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        ensure.assert_not_called()
+
+    def test_face_identify_returns_503_when_workers_busy(self):
+        from contextlib import contextmanager
+
+        @contextmanager
+        def _busy():
+            yield False
+
+        selfie = SimpleUploadedFile("s.png", _PNG_1PX, content_type="image/png")
+        with patch("accounts.views.face_compute_slot", _busy):
+            resp = self.client.post(
+                "/api/v1/auth/face-identify",
+                {"selfie": selfie, "site_id": self.site.id},
+                format="multipart",
+            )
+        self.assertEqual(resp.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertIn("occupé", resp.data.get("detail", "").lower())
+
     @patch("accounts.views.encode_selfie_upload", return_value=(object(), ""))
     @patch("accounts.views.verify_selfie_against_profile", return_value=(True, 0.93, ""))
     def test_face_identify_without_site_id_returns_guard_assignment(self, _mock, _enc):
@@ -305,3 +335,27 @@ class ControllerFaceCheckinAPITests(TestCase):
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertTrue(any(row.get("name") == "Site Controle" for row in resp.data))
         self.assertFalse(any(row.get("name") == "Site Inactif" for row in resp.data))
+
+
+class PrivateMediaTests(TestCase):
+    def test_id_document_is_not_public(self):
+        resp = self.client.get("/media/id_documents/carte.jpg")
+        self.assertEqual(resp.status_code, 403)
+
+    def test_checkin_selfie_is_not_public(self):
+        resp = self.client.get("/media/checkins/selfie.jpg")
+        self.assertEqual(resp.status_code, 403)
+
+    def test_admin_can_request_id_document(self):
+        admin = User.objects.create_user(
+            username="admin-media",
+            password="secret",
+            role=User.Role.ADMIN_SOCIETE,
+        )
+        self.client.force_login(admin)
+        resp = self.client.get("/media/id_documents/carte-absente.jpg")
+        self.assertNotEqual(resp.status_code, 403)
+
+    def test_profile_photo_stays_reachable_for_the_mobile_app(self):
+        resp = self.client.get("/media/profiles/portrait.jpg")
+        self.assertNotEqual(resp.status_code, 403)

@@ -71,6 +71,7 @@ class _AgentHomePageState extends State<AgentHomePage>
       profileLoading = true;
     }
     _load(preserveAssignmentId: widget.initialAssignmentId ?? selected?.id);
+    unawaited(_warmupGps());
   }
 
   @override
@@ -227,6 +228,15 @@ class _AgentHomePageState extends State<AgentHomePage>
       );
   }
 
+  bool _isUsableFix(Position pos) {
+    if (pos.latitude.abs() < 0.0002 && pos.longitude.abs() < 0.0002) {
+      return false;
+    }
+    if (pos.isMocked) return false;
+    return DateTime.now().difference(pos.timestamp) <=
+        const Duration(minutes: 3);
+  }
+
   Future<({String lat, String lon})> _getCurrentLatLon() async {
     final serviceEnabled = await Geolocator.isLocationServiceEnabled();
     if (!serviceEnabled) {
@@ -242,24 +252,46 @@ class _AgentHomePageState extends State<AgentHomePage>
       throw Exception("gps_denied");
     }
 
-    Future<Position> readFix() => Geolocator.getCurrentPosition(
-      locationSettings: const LocationSettings(
-        accuracy: LocationAccuracy.best,
-        distanceFilter: 0,
-        timeLimit: Duration(seconds: 28),
-      ),
-    );
-
-    var pos = await readFix().timeout(const Duration(seconds: 30));
-    // Une ancienne position en cache peut placer le vigile à des centaines de mètres du site réel.
-    for (var attempt = 0; attempt < 2; attempt++) {
-      final age = DateTime.now().difference(pos.timestamp);
-      if (age <= const Duration(seconds: 90)) break;
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-      pos = await readFix().timeout(const Duration(seconds: 30));
+    // Dernière position récente : évite d'attendre 30 s à chaque prise/fin.
+    final last = await Geolocator.getLastKnownPosition();
+    if (last != null &&
+        _isUsableFix(last) &&
+        DateTime.now().difference(last.timestamp) <=
+            const Duration(seconds: 45)) {
+      return (
+        lat: last.latitude.toStringAsFixed(6),
+        lon: last.longitude.toStringAsFixed(6),
+      );
     }
 
-    // (0,0) ou quasi = GPS non prêt / mock / erreur → le serveur affiche des milliers de km « hors zone ».
+    Future<Position> readFix({
+      required LocationAccuracy accuracy,
+      required Duration timeLimit,
+    }) =>
+        Geolocator.getCurrentPosition(
+          locationSettings: LocationSettings(
+            accuracy: accuracy,
+            distanceFilter: 0,
+            timeLimit: timeLimit,
+          ),
+        );
+
+    Position? pos;
+    try {
+      pos = await readFix(
+        accuracy: LocationAccuracy.high,
+        timeLimit: const Duration(seconds: 12),
+      ).timeout(const Duration(seconds: 14));
+    } catch (_) {
+      pos = null;
+    }
+    if (pos == null || !_isUsableFix(pos)) {
+      pos = await readFix(
+        accuracy: LocationAccuracy.medium,
+        timeLimit: const Duration(seconds: 18),
+      ).timeout(const Duration(seconds: 20));
+    }
+
     if (pos.latitude.abs() < 0.0002 && pos.longitude.abs() < 0.0002) {
       throw Exception("gps_invalid_zero");
     }
@@ -274,6 +306,29 @@ class _AgentHomePageState extends State<AgentHomePage>
       lat: pos.latitude.toStringAsFixed(6),
       lon: pos.longitude.toStringAsFixed(6),
     );
+  }
+
+  /// Prépare le GPS en arrière-plan pour que le prochain pointage soit plus rapide.
+  Future<void> _warmupGps() async {
+    try {
+      if (!await Geolocator.isLocationServiceEnabled()) return;
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        return;
+      }
+      await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.medium,
+          timeLimit: Duration(seconds: 10),
+        ),
+      ).timeout(const Duration(seconds: 12));
+    } catch (_) {
+      // Warm-up best-effort : ne bloque jamais l'UI.
+    }
   }
 
   void _startPresenceCountdown() {
@@ -327,6 +382,9 @@ class _AgentHomePageState extends State<AgentHomePage>
 
     final assignmentId = selected!.id;
     setState(() => checkinInProgress = true);
+    // GPS en parallèle du selfie / biométrie : la prise et la fin de service
+    // n'attendent plus le fix satellite après la photo.
+    final gpsFuture = _getCurrentLatLon();
     try {
       if (type == "presence") {
         final imgPath = await FaceCapturePage.capture(
@@ -334,7 +392,7 @@ class _AgentHomePageState extends State<AgentHomePage>
           title: "Reconnaissance faciale",
           hint:
               "Centrez votre visage dans le cadran pour confirmer votre présence.",
-          strictQuality: true,
+          strictQuality: false,
         );
         if (imgPath == null) {
           setState(
@@ -351,7 +409,7 @@ class _AgentHomePageState extends State<AgentHomePage>
           challengeId: challengeId,
           selfiePath: imgPath,
         );
-        final gps = await _getCurrentLatLon();
+        final gps = await gpsFuture;
         await widget.api.sendCheckin(
           type: type,
           assignmentId: assignmentId,
@@ -361,7 +419,7 @@ class _AgentHomePageState extends State<AgentHomePage>
           verificationToken: verificationToken,
         );
       } else {
-        final gps = await _getCurrentLatLon();
+        final gps = await gpsFuture;
         await widget.api.sendCheckin(
           type: type,
           assignmentId: assignmentId,
@@ -403,6 +461,12 @@ class _AgentHomePageState extends State<AgentHomePage>
     }
     if (s.contains("gps_stale")) {
       return "Position GPS trop ancienne. Attendez le fix (icône précise), déplacez-vous légèrement à l’air libre puis réessayez.";
+    }
+    if (s.contains("occupé") || s.contains("occupe")) {
+      return "Le serveur est occupé (passation en cours). Réessayez dans quelques secondes.";
+    }
+    if (s.contains("network_timeout")) {
+      return "Le serveur met trop longtemps à répondre. Réessayez.";
     }
     if (s.contains("biometric_challenge_failed")) {
       return "Impossible de démarrer la vérification faciale. Vérifiez votre connexion puis réessayez.";

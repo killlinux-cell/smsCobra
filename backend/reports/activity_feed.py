@@ -83,7 +83,7 @@ def build_activity_events(limit: int = 50, site_id: int | None = None) -> list[d
     Les entrées « nouveau vigile » sans site sont exclues ; les « nouveaux contrôleurs »
     apparaissent si au moins un de leurs sites autorisés correspond au filtre.
     """
-    limit = max(10, min(int(limit or 50), 200))
+    limit = max(10, min(int(limit or 50), 500))
     per_bucket = min(120, max(limit * 3, limit))
     events: list[tuple[datetime, dict]] = []
 

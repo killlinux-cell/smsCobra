@@ -736,7 +736,7 @@ def site_detail_view(request, pk):
     site_controller_visits = list(
         ControllerVisit.objects.filter(site=site)
         .select_related("controller")
-        .order_by("-visited_at")[:80]
+        .order_by("-visited_at")[:2000]
     )
 
     extras_on_site = (
@@ -1864,7 +1864,7 @@ def rapports_view(request):
         except (ValueError, IndexError):
             bilan = None
 
-    raw_activity = build_activity_events(limit=150, site_id=filter_site_pk)
+    raw_activity = build_activity_events(limit=400, site_id=filter_site_pk)
     activity_rows = [{**e, "occurred_dt": _parse_activity_iso(e.get("occurred_at"))} for e in raw_activity]
     filter_day = None
     filter_month_tuple = None
@@ -2080,6 +2080,69 @@ def export_reports_csv_view(request):
 
 
 @admin_web_required
+def export_controller_visits_csv_view(request):
+    """Export CSV détaillé : contrôleur, site, date, heure, score."""
+    from reports.controller_visits import query_controller_visit_history
+
+    site_id = request.GET.get("site")
+    report_date = request.GET.get("date")
+    month_str = (request.GET.get("month") or "").strip()
+    filter_site_pk = int(site_id) if site_id and str(site_id).isdigit() else None
+    filter_day = None
+    filter_month_tuple = None
+    if report_date:
+        try:
+            filter_day = datetime.strptime(report_date, "%Y-%m-%d").date()
+        except ValueError:
+            filter_day = None
+    elif month_str:
+        try:
+            y_str, m_str = month_str.split("-", 1)
+            filter_month_tuple = (int(y_str), int(m_str))
+        except (ValueError, IndexError):
+            filter_month_tuple = None
+
+    visits = query_controller_visit_history(
+        filter_day=filter_day,
+        filter_month=filter_month_tuple if filter_day is None else None,
+        site_id=filter_site_pk,
+        limit=20000,
+    )
+    buffer = StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(
+        [
+            "id",
+            "date",
+            "heure",
+            "controleur",
+            "controleur_username",
+            "site",
+            "score_visage",
+            "appareil",
+        ]
+    )
+    for visit in visits:
+        local_dt = timezone.localtime(visit.visited_at) if visit.visited_at else None
+        writer.writerow(
+            [
+                visit.id,
+                local_dt.strftime("%Y-%m-%d") if local_dt else "",
+                local_dt.strftime("%H:%M:%S") if local_dt else "",
+                visit.controller.display_name,
+                visit.controller.username,
+                visit.site.name,
+                f"{visit.face_score:.4f}" if visit.face_score is not None else "",
+                visit.device_id or "",
+            ]
+        )
+    response = HttpResponse("\ufeff" + buffer.getvalue(), content_type="text/csv; charset=utf-8")
+    fname = timezone.now().strftime("passages_controleurs_%Y%m%d_%H%M.csv")
+    response["Content-Disposition"] = f'attachment; filename="{fname}"'
+    return response
+
+
+@admin_web_required
 def pointages_view(request):
     month_raw = (request.GET.get("month") or "").strip()
     guard_raw = (request.GET.get("guard") or "").strip()
@@ -2193,7 +2256,7 @@ def pointages_view(request):
                 status = "off"
             selected_calendar_days.append({"date": d, "status": status})
 
-    recent_checkins = collect_recent_checkins(limit=50)
+    recent_checkins = collect_recent_checkins(limit=500)
 
     return render(
         request,

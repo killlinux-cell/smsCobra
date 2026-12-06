@@ -10,8 +10,10 @@ from __future__ import annotations
 import logging
 import os
 import tempfile
+import threading
 import uuid
-from typing import Tuple
+from contextlib import contextmanager
+from typing import Iterator, Tuple
 
 from django.conf import settings
 from django.core.files.uploadedfile import UploadedFile
@@ -19,6 +21,24 @@ import numpy as np
 from PIL import Image, ImageOps
 
 logger = logging.getLogger(__name__)
+
+# Un seul calcul facial à la fois par worker : les autres requêtes répondent
+# tout de suite au lieu de bloquer Gunicorn jusqu'au timeout (502 nginx).
+_FACE_GATE = threading.BoundedSemaphore(
+    max(1, int(os.getenv("FACE_MAX_CONCURRENT", "1")))
+)
+
+
+@contextmanager
+def face_compute_slot() -> Iterator[bool]:
+    acquired = _FACE_GATE.acquire(blocking=False)
+    if not acquired:
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        _FACE_GATE.release()
 
 # Plus la distance est faible, plus les visages sont similaires (typiquement < 0.6 = même personne).
 DEFAULT_TOLERANCE = 0.55

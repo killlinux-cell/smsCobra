@@ -228,9 +228,12 @@
               {% endif %}
             </td>
             <td class="small">
-              {% if row.visited_sites %}
-              {% for s in row.visited_sites %}
-              <span class="badge bg-success-subtle text-success border me-1 mb-1">{{ s.name }}</span>
+              {% if row.visits_on_day %}
+              {% for v in row.visits_on_day %}
+              <div class="mb-1">
+                <span class="badge bg-success-subtle text-success border">{{ v.site.name }}</span>
+                <span class="text-muted ms-1">{{ v.visited_at|date:"H:i" }}</span>
+              </div>
               {% endfor %}
               {% else %}
               <span class="text-muted">—</span>
@@ -265,23 +268,53 @@
     </p>
     {% endif %}
 
-    <h6 class="text-secondary mb-2"><i class="bi bi-clock-history me-1"></i>Historique des passages{% if controller_visits.visit_history %} ({{ controller_visits.visit_history|length }}){% endif %}</h6>
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+      <h6 class="text-secondary mb-0">
+        <i class="bi bi-clock-history me-1"></i>Rapport détaillé des passages
+        {% if controller_visits.visit_history %} ({{ controller_visits.visit_history|length }}){% endif %}
+      </h6>
+      <a class="btn btn-sm btn-outline-secondary" href="{% url 'webadmin-controller-visits-export-csv' %}?{{ export_querystring }}">
+        <i class="bi bi-download me-1"></i>Exporter CSV
+      </a>
+    </div>
+    <p class="small text-muted">Chaque ligne = un passage contrôleur (date, heure locale Abidjan, site, score visage).</p>
     {% if controller_visits.visit_history %}
-    <ul class="controller-detail-timeline mb-0">
-      {% for v in controller_visits.visit_history %}
-      <li>
-        <div class="d-flex flex-wrap justify-content-between align-items-start gap-2">
-          <div>
-            <div class="fw-semibold">{{ v.controller.display_name }} · {{ v.site.name }}</div>
-            <div class="small text-muted">{{ v.visited_at|date:"d/m/Y H:i" }}</div>
-          </div>
-          {% if v.face_score %}
-          <span class="badge bg-light text-dark border">Score {{ v.face_score|floatformat:2 }}</span>
-          {% endif %}
-        </div>
-      </li>
-      {% endfor %}
-    </ul>
+    <div class="table-responsive">
+      <table class="table table-sm table-hover cobra-table align-middle mb-0">
+        <thead class="table-light">
+          <tr>
+            <th>Date</th>
+            <th>Heure</th>
+            <th>Contrôleur</th>
+            <th>Site</th>
+            <th>Score visage</th>
+            <th>Appareil</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for v in controller_visits.visit_history %}
+          <tr>
+            <td class="text-nowrap">{{ v.visited_at|date:"d/m/Y" }}</td>
+            <td class="text-nowrap fw-semibold">{{ v.visited_at|date:"H:i:s" }}</td>
+            <td>
+              <a href="{% url 'webadmin-controller-detail' v.controller_id %}">{{ v.controller.display_name }}</a>
+            </td>
+            <td>
+              <a href="{% url 'webadmin-site-detail' v.site_id %}">{{ v.site.name }}</a>
+            </td>
+            <td>
+              {% if v.face_score != None %}
+              <span class="badge bg-light text-dark border">{{ v.face_score|floatformat:2 }}</span>
+              {% else %}
+              <span class="text-muted">—</span>
+              {% endif %}
+            </td>
+            <td class="small text-muted">{{ v.device_id|default:"—" }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
     {% else %}
     <p class="text-muted small mb-0">Aucun passage enregistré pour les filtres sélectionnés.</p>
     {% endif %}

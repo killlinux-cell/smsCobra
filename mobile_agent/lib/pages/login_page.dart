@@ -49,6 +49,9 @@ class _LoginPageState extends State<LoginPage> {
     if (s.contains("network_unreachable")) {
       return "Impossible de joindre le serveur. Verifiez le Wi-Fi, l'adresse du serveur ci-dessous, et le pare-feu (port 8000).";
     }
+    if (s.contains("occupé") || s.contains("occupe")) {
+      return "Le serveur est occupé par d'autres connexions. Reessayez dans quelques secondes.";
+    }
     if (s.contains("network_timeout")) {
       return "Le serveur met trop longtemps a repondre. Reessayez.";
     }
@@ -106,7 +109,7 @@ class _LoginPageState extends State<LoginPage> {
       title: "Identification par visage",
       hint: "Placez votre visage dans l'ovale puis suivez les instructions.",
       requireLiveness: true,
-      strictQuality: true,
+      strictQuality: false,
     );
     if (imgPath == null) {
       if (mounted) setState(() => loading = false);

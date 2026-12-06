@@ -100,7 +100,7 @@ def query_controller_visit_history(
     filter_month: tuple[int, int] | None = None,
     site_id: int | None = None,
     controller_id: int | None = None,
-    limit: int = 200,
+    limit: int = 5000,
 ) -> list[ControllerVisit]:
     qs = ControllerVisit.objects.select_related("controller", "site").order_by(
         "-visited_at"
@@ -114,7 +114,7 @@ def query_controller_visit_history(
         qs = qs.filter(site_id=site_id)
     if controller_id:
         qs = qs.filter(controller_id=controller_id)
-    return list(qs[: max(10, min(int(limit or 200), 500))])
+    return list(qs[: max(10, min(int(limit or 5000), 20000))])
 
 
 def build_controller_visit_report(
@@ -122,6 +122,7 @@ def build_controller_visit_report(
     filter_day: date | None = None,
     filter_month: tuple[int, int] | None = None,
     site_id: int | None = None,
+    history_limit: int = 5000,
 ) -> dict:
     """Données pour la page Rapports (web) et l'API mobile."""
     today = timezone.localdate()
@@ -129,6 +130,7 @@ def build_controller_visit_report(
         filter_day=filter_day,
         filter_month=filter_month if filter_day is None else None,
         site_id=site_id,
+        limit=history_limit,
     )
     if filter_day is not None:
         coverage_date = filter_day

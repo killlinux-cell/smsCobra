@@ -465,7 +465,7 @@ class _FaceCapturePageState extends State<FaceCapturePage> {
   void _advanceLiveness(Face face, bool aligned) {
     if (!widget.requireLiveness || !aligned) return;
     final headY = face.headEulerAngleY ?? 0;
-    if (_livenessPhase == 0 && _stableGoodFrames >= 4) {
+    if (_livenessPhase == 0 && _stableGoodFrames >= 2) {
       _baselineHeadY = headY;
       _livenessPhase = 1;
       _stableGoodFrames = 0;
@@ -523,7 +523,8 @@ class _FaceCapturePageState extends State<FaceCapturePage> {
       }
 
       final livenessOk = !widget.requireLiveness || _livenessPhase >= 2;
-      final ready = aligned && livenessOk && _stableGoodFrames >= 3;
+      final neededStable = widget.requireLiveness ? 2 : 1;
+      final ready = aligned && livenessOk && _stableGoodFrames >= neededStable;
 
       final nextHint = qualityIssue ?? _livenessHint();
       if (ready != _faceReady || nextHint != _qualityHint) {

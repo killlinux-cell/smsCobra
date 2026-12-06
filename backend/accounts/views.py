@@ -9,12 +9,15 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from checkins.face_verify import encode_selfie_upload, verify_selfie_against_profile
+from checkins.face_verify import (
+    encode_selfie_upload,
+    face_compute_slot,
+    verify_selfie_against_profile,
+)
 from sites.models import Site
 from shifts.assignment_pick import pick_assignment_for_guard
 from shifts.models import ShiftAssignment
 from shifts.serializers import ShiftAssignmentSerializer
-from shifts.services import ensure_assignments_for_dates
 
 from .models import ControllerSiteAssignment, ControllerVisit, User
 from .permissions import IsAdminRole
@@ -28,7 +31,32 @@ class MeView(APIView):
         return Response(UserSerializer(request.user).data)
 
 
-class VigileFaceLoginView(APIView):
+def _face_busy_response():
+    return Response(
+        {
+            "detail": (
+                "Le serveur est occupé par d'autres connexions visage. Reessayez."
+            )
+        },
+        status=status.HTTP_503_SERVICE_UNAVAILABLE,
+    )
+
+
+class FaceAuthThrottleMixin:
+    """Quota anonyme : évite qu'une rafale de selfies sature les workers."""
+
+    throttle_scope = "face_auth"
+
+    def get_throttles(self):
+        from rest_framework.throttling import AnonRateThrottle
+
+        class _FaceThrottle(AnonRateThrottle):
+            scope = "face_auth"
+
+        return [_FaceThrottle()]
+
+
+class VigileFaceLoginView(FaceAuthThrottleMixin, APIView):
     """
     Connexion vigile sans mot de passe : identifiant + selfie comparé à la photo d'enrôlement.
     """
@@ -71,9 +99,12 @@ class VigileFaceLoginView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        ok, _score, fail_reason = verify_selfie_against_profile(
-            selfie, user.profile_photo, profile_user=user
-        )
+        with face_compute_slot() as busy_ok:
+            if not busy_ok:
+                return _face_busy_response()
+            ok, _score, fail_reason = verify_selfie_against_profile(
+                selfie, user.profile_photo, profile_user=user
+            )
         if not ok:
             messages = {
                 "face_engine_unavailable": "Service de reconnaissance faciale indisponible sur le serveur.",
@@ -100,7 +131,7 @@ class VigileFaceLoginView(APIView):
         )
 
 
-class VigileFaceIdentifyView(APIView):
+class VigileFaceIdentifyView(FaceAuthThrottleMixin, APIView):
     """
     Connexion vigile sans identifiant : selfie → vigile planifié + son affectation.
 
@@ -138,7 +169,6 @@ class VigileFaceIdentifyView(APIView):
 
         today = timezone.localdate()
         yesterday = today - timedelta(days=1)
-        ensure_assignments_for_dates([yesterday, today])
         planned_qs = ShiftAssignment.objects.filter(
             shift_date__in=[yesterday, today],
             status__in=ShiftAssignment.active_on_duty_statuses(),
@@ -146,13 +176,15 @@ class VigileFaceIdentifyView(APIView):
         if site_id is not None:
             planned_qs = planned_qs.filter(site_id=site_id)
         planned_guard_ids = planned_qs.values_list("guard_id", flat=True).distinct()
-        candidates = User.objects.filter(
-            id__in=planned_guard_ids,
-            role=User.Role.VIGILE,
-            is_active=True,
-        ).exclude(profile_photo="")
+        candidates = list(
+            User.objects.filter(
+                id__in=planned_guard_ids,
+                role=User.Role.VIGILE,
+                is_active=True,
+            ).exclude(profile_photo="")
+        )
 
-        if not candidates.exists():
+        if not candidates:
             detail = (
                 "Aucun vigile planifié sur ce site avec photo d'enrôlement."
                 if site_id is not None
@@ -160,42 +192,45 @@ class VigileFaceIdentifyView(APIView):
             )
             return Response({"detail": detail}, status=status.HTTP_403_FORBIDDEN)
 
-        selfie_enc, selfie_fail = encode_selfie_upload(selfie)
-        if selfie_fail == "no_face_in_selfie":
-            return Response(
-                {
-                    "detail": "Aucun visage détecté sur le selfie. Reprenez la photo avec un meilleur cadrage."
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        if selfie_fail == "face_engine_unavailable":
-            return Response(
-                {
-                    "detail": (
-                        "Moteur de reconnaissance faciale indisponible sur le serveur. "
-                        "Contactez l'administrateur."
-                    )
-                },
-                status=status.HTTP_503_SERVICE_UNAVAILABLE,
-            )
-        if selfie_fail or selfie_enc is None:
-            return Response(
-                {"detail": "Erreur technique lors de l'identification. Réessayez."},
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            )
+        with face_compute_slot() as busy_ok:
+            if not busy_ok:
+                return _face_busy_response()
+            selfie_enc, selfie_fail = encode_selfie_upload(selfie)
+            if selfie_fail == "no_face_in_selfie":
+                return Response(
+                    {
+                        "detail": "Aucun visage détecté sur le selfie. Reprenez la photo avec un meilleur cadrage."
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if selfie_fail == "face_engine_unavailable":
+                return Response(
+                    {
+                        "detail": (
+                            "Moteur de reconnaissance faciale indisponible sur le serveur. "
+                            "Contactez l'administrateur."
+                        )
+                    },
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
+            if selfie_fail or selfie_enc is None:
+                return Response(
+                    {"detail": "Erreur technique lors de l'identification. Réessayez."},
+                    status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                )
 
-        matches: list[tuple[User, float]] = []
-        for candidate in candidates:
-            if not candidate.profile_photo:
-                continue
-            ok, score, _fail_reason = verify_selfie_against_profile(
-                selfie,
-                candidate.profile_photo,
-                selfie_encoding=selfie_enc,
-                profile_user=candidate,
-            )
-            if ok and score is not None:
-                matches.append((candidate, float(score)))
+            matches: list[tuple[User, float]] = []
+            for candidate in candidates:
+                if not candidate.profile_photo:
+                    continue
+                ok, score, _fail_reason = verify_selfie_against_profile(
+                    selfie,
+                    candidate.profile_photo,
+                    selfie_encoding=selfie_enc,
+                    profile_user=candidate,
+                )
+                if ok and score is not None:
+                    matches.append((candidate, float(score)))
 
         if not matches:
             return Response(
@@ -251,7 +286,7 @@ class VigileFaceIdentifyView(APIView):
         )
 
 
-class ControllerFaceCheckinView(APIView):
+class ControllerFaceCheckinView(FaceAuthThrottleMixin, APIView):
     """
     Pointage de passage contrôleur sur un site via reconnaissance faciale.
     """
@@ -288,39 +323,43 @@ class ControllerFaceCheckinView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        selfie_enc, selfie_fail = encode_selfie_upload(selfie)
-        if selfie_fail == "no_face_in_selfie":
-            return Response(
-                {"detail": "Aucun visage détecté sur le selfie. Reprenez la photo."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        if selfie_fail == "face_engine_unavailable":
-            return Response(
-                {
-                    "detail": (
-                        "Moteur de reconnaissance faciale indisponible sur le serveur. "
-                        "Contactez l'administrateur."
-                    )
-                },
-                status=status.HTTP_503_SERVICE_UNAVAILABLE,
-            )
-        if selfie_fail or selfie_enc is None:
-            return Response(
-                {"detail": "Erreur technique lors de l'identification. Réessayez."},
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            )
+        with face_compute_slot() as busy_ok:
+            if not busy_ok:
+                return _face_busy_response()
+            selfie_enc, selfie_fail = encode_selfie_upload(selfie)
+            if selfie_fail == "no_face_in_selfie":
+                return Response(
+                    {"detail": "Aucun visage détecté sur le selfie. Reprenez la photo."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if selfie_fail == "face_engine_unavailable":
+                return Response(
+                    {
+                        "detail": (
+                            "Moteur de reconnaissance faciale indisponible sur le serveur. "
+                            "Contactez l'administrateur."
+                        )
+                    },
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
+            if selfie_fail or selfie_enc is None:
+                return Response(
+                    {"detail": "Erreur technique lors de l'identification. Réessayez."},
+                    status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                )
 
-        best_user = None
-        best_score = -1.0
-        for candidate in candidates:
-            ok, score, fail_reason = verify_selfie_against_profile(
-                selfie,
-                candidate.profile_photo,
-                selfie_encoding=selfie_enc,
-            )
-            if ok and score is not None and score > best_score:
-                best_user = candidate
-                best_score = score
+            best_user = None
+            best_score = -1.0
+            for candidate in candidates:
+                ok, score, fail_reason = verify_selfie_against_profile(
+                    selfie,
+                    candidate.profile_photo,
+                    selfie_encoding=selfie_enc,
+                    profile_user=candidate,
+                )
+                if ok and score is not None and score > best_score:
+                    best_user = candidate
+                    best_score = score
 
         if best_user is None:
             return Response(
